@@ -1,0 +1,103 @@
+# .github/workflows/claude-issue-manager.yml
+name: Claude Issue Manager
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: '実行するアクション'
+        required: true
+        type: choice
+        options:
+          - review-all-issues
+          - link-pr-issues
+          - cleanup-stale
+          - update-issue-status
+      target_issue:
+        description: '対象Issue番号（特定のIssueを操作する場合）'
+        required: false
+        type: string
+      target_pr:
+        description: '対象PR番号（PR-Issue関連付けの場合）'
+        required: false
+        type: string
+
+jobs:
+  manage-issues:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+      id-token: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run Claude Issue Manager
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+
+          additional_permissions: |
+            issues: write
+            pull-requests: read
+
+          prompt: |
+            ## Issue管理タスク
+
+            実行アクション: ${{ github.event.inputs.action }}
+            対象Issue: ${{ github.event.inputs.target_issue || '全て' }}
+            対象PR: ${{ github.event.inputs.target_pr || 'なし' }}
+
+            以下のアクションを実行してください：
+
+            ### review-all-issues の場合
+            1. `gh issue list --state open --json number,title,body,labels,assignees,createdAt,updatedAt` でオープンなIssueを取得
+            2. 各Issueの内容を分析し、以下を報告：
+               - 重複の可能性があるIssue
+               - 長期間更新がないIssue（30日以上）
+               - ラベルが不足しているIssue
+               - 対応完了の可能性があるIssue（関連PRがマージ済み）
+            3. 結果をサマリーとして出力
+
+            ### link-pr-issues の場合
+            1. 対象PRの内容を確認（タイトル、説明、変更ファイル）
+            2. オープンなIssueとの関連性を分析
+            3. 関連するIssueがあれば、PRにコメントで報告
+            4. Issueにも関連PRとしてコメント
+
+            ### cleanup-stale の場合
+            1. 90日以上更新がないIssueを特定
+            2. 各Issueの状態を確認（まだ有効か、解決済みか）
+            3. 推奨アクション（クローズ、更新依頼、優先度変更）を提案
+            4. 実際のクローズは行わず、提案のみ
+
+            ### update-issue-status の場合
+            1. 対象Issueの現在の状態を確認
+            2. 関連するPRやコミットを検索
+            3. 修正状況に基づいてIssueを更新：
+               - チェックリストの更新
+               - ステータスコメントの追加
+               - 必要に応じてラベル更新
+
+            ## 出力形式
+
+            ### Issue管理レポート
+
+            **実行日時**: （現在日時）
+            **アクション**: ${{ github.event.inputs.action }}
+
+            #### 分析結果
+            （分析内容）
+
+            #### 推奨アクション
+            （推奨されるアクションのリスト）
+
+            #### 実行した変更
+            （実際に行った変更があれば記載）
+
+            レポートは日本語で出力してください。
