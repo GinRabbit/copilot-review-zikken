@@ -1,0 +1,36 @@
+# .github/workflows/copilot-auto-review.yml
+name: Copilot Auto Review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches:
+      - main
+      - develop
+
+# 同じPRで複数のワークフローが同時に実行されないようにする
+concurrency:
+  group: copilot-auto-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  add-copilot-reviewer:
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+      issues: read
+
+    steps:
+      - name: Add Copilot as reviewer
+        uses: actions/github-script@v7
+        with:
+          script: |
+            // github-copilotユーザーをレビューアーに追加
+            await github.rest.pulls.requestReviewers({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: context.issue.number,
+              reviewers: ['github-copilot[bot]']
+            });
+
+            console.log(`Added github-copilot as reviewer to PR #${context.issue.number}`);

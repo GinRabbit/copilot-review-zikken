@@ -1,0 +1,141 @@
+# .github/workflows/ci-failure-reporter.yml
+name: CI Failure Reporter
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+
+jobs:
+  report-failure:
+    # CIが失敗し、かつPRではなくpushイベントの場合のみ実行
+    if: >
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      actions: read
+      id-token: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Get failed workflow run info
+        id: run-info
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # 失敗したワークフロー実行の情報を取得
+          RUN_ID="${{ github.event.workflow_run.id }}"
+          BRANCH="${{ github.event.workflow_run.head_branch }}"
+          COMMIT="${{ github.event.workflow_run.head_sha }}"
+          COMMIT_SHORT="${COMMIT:0:7}"
+          RUN_URL="${{ github.event.workflow_run.html_url }}"
+
+          echo "run_id=${RUN_ID}" >> $GITHUB_OUTPUT
+          echo "branch=${BRANCH}" >> $GITHUB_OUTPUT
+          echo "commit=${COMMIT}" >> $GITHUB_OUTPUT
+          echo "commit_short=${COMMIT_SHORT}" >> $GITHUB_OUTPUT
+          echo "run_url=${RUN_URL}" >> $GITHUB_OUTPUT
+
+      - name: Download failure logs
+        id: logs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # 失敗したジョブのログを取得
+          RUN_ID="${{ steps.run-info.outputs.run_id }}"
+
+          # ログをダウンロード
+          gh run view ${RUN_ID} --log-failed > failure_logs.txt 2>&1 || true
+
+          # ログが空の場合は全ログを取得
+          if [ ! -s failure_logs.txt ]; then
+            gh run view ${RUN_ID} --log > failure_logs.txt 2>&1 || echo "No logs available" > failure_logs.txt
+          fi
+
+          # ログを先頭100行 + 末尾400行に制限（トークン制限対策、先頭のエラーも保持）
+          head -100 failure_logs.txt > failure_logs_trimmed.txt
+          echo "" >> failure_logs_trimmed.txt
+          echo "===== 中間省略（先頭100行と末尾400行を表示）=====" >> failure_logs_trimmed.txt
+          echo "" >> failure_logs_trimmed.txt
+          tail -400 failure_logs.txt >> failure_logs_trimmed.txt
+          mv failure_logs_trimmed.txt failure_logs.txt
+
+          # ログの内容を環境変数に設定（改行をエスケープ）
+          echo "logs_file=failure_logs.txt" >> $GITHUB_OUTPUT
+
+      - name: Check for existing issue
+        id: check-issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # ci-failureラベルの既存Issueを検索
+          EXISTING_ISSUE=$(gh issue list --label "ci-failure" --state open --json number,title --jq '.[0].number // empty')
+
+          if [ -n "$EXISTING_ISSUE" ]; then
+            echo "existing_issue=${EXISTING_ISSUE}" >> $GITHUB_OUTPUT
+            echo "has_existing=true" >> $GITHUB_OUTPUT
+          else
+            echo "has_existing=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Analyze failure with Claude
+        id: claude-analysis
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          prompt: |
+            CIテストが失敗しました。以下の情報を分析し、GitHubIssueを作成してください。
+
+            ## 失敗情報
+            - ブランチ: ${{ steps.run-info.outputs.branch }}
+            - コミット: ${{ steps.run-info.outputs.commit_short }}
+            - 実行URL: ${{ steps.run-info.outputs.run_url }}
+
+            ## 失敗ログ
+            failure_logs.txt の内容を読み取って分析してください。
+
+            ## 分析指示
+            1. 失敗したテストを特定してください
+            2. エラーの原因を分類してください：
+               - テストデータの問題（有効期限切れ等）
+               - ロジックエラー
+               - 環境依存の問題
+               - 依存関係の問題
+               - その他
+            3. 該当ファイルと行番号を特定してください
+            4. 修正案を提示してください
+
+            ## Issue作成
+            分析結果を元に、以下の形式でIssueを作成してください：
+
+            既存Issue: ${{ steps.check-issue.outputs.existing_issue || 'なし' }}
+
+            既存Issueがある場合はコメントを追加、ない場合は新規作成してください。
+
+            ### 新規Issueの場合
+            - タイトル: 「[CI Failure] 失敗の簡潔な説明」
+            - ラベル: ci-failure, bug
+            - 本文に以下を含める:
+              - 失敗概要
+              - エラー分類
+              - 該当ファイル・行番号
+              - 推奨される修正案
+              - 実行URL
+
+            ### 既存Issueへの追記の場合
+            - 新しい失敗情報をコメントとして追加
+            - 同じエラーパターンかどうかを判断
+
+            ghコマンドを使用してIssue操作を行ってください。
+
+      - name: Ensure ci-failure label exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # ci-failureラベルが存在しない場合は作成
+          gh label create "ci-failure" --description "CI/CDパイプラインの失敗" --color "d73a4a" 2>/dev/null || true
